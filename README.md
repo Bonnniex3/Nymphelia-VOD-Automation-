@@ -4,7 +4,7 @@ Local pipeline that records Twitch streams, uploads them to the Internet
 Archive after a manual approval gate, and triggers a Vercel rebuild of the
 companion VOD site ([Nymphelia-VODS](https://github.com/Bonnniex3/Nymphelia-VODS)).
 
-Built specifically for the [NympheliaVOD](https://nympheliavod.com) archive,
+Built specifically for the [NympheliaVOD](https://vods.nymphelia.co) archive,
 but the scripts are generic — point them at any Twitch channel and any IA
 collection you own and they'll work.
 
