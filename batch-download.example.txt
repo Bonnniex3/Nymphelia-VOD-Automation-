@@ -1,0 +1,15 @@
+# Bulk-download list. One entry per line.
+# Format:
+#   URL_OR_ID                    (uses today's date for the filename)
+#   URL_OR_ID | M-D-YY           (overrides the date)
+#
+# Lines starting with # are ignored. Blank lines are ignored.
+# Accepts:
+#   - Full URL:   https://www.twitch.tv/videos/2234567890
+#   - Just ID:    2234567890
+#   - Date:       5-12-26  (M-D-YY)   OR  2026-05-12 (YYYY-MM-DD, auto-converted)
+
+# Examples (delete and replace with your own):
+# https://www.twitch.tv/videos/2234567890 | 5-1-26
+# 2234567891 | 5-3-26
+# 2234567892

@@ -1,0 +1,43 @@
+{
+  "channel": "your_twitch_channel",
+
+  "paths": {
+    "incoming":      "C:\\vods\\incoming",
+    "pending":       "C:\\vods\\pending",
+    "approved":      "C:\\vods\\approved",
+    "archived":      "C:\\vods\\archived",
+    "rejected":      "C:\\vods\\rejected",
+    "redeployQueue": "C:\\vods\\redeploy-queue"
+  },
+
+  "streamlink": {
+    "exe": "streamlink",
+    "quality": "best",
+    "outputTemplate": "[{time:%m-%d-%y}] your_twitch_channel - {title}.ts",
+    "extraArgs": ["--twitch-disable-ads", "--retry-streams", "60", "--retry-max", "0"]
+  },
+
+  "ffmpegExe": "ffmpeg",
+
+  "fileStableSeconds": 30,
+
+  "collections": {
+    "asmr":   "YOUR-IA-COLLECTION-ASMR",
+    "gaming": "YOUR-IA-COLLECTION-GAMING"
+  },
+  "itemRouting": [
+    { "keywords": ["asmr"], "itemId": "YOUR-IA-COLLECTION-ASMR" }
+  ],
+  "defaultItemId": "YOUR-IA-COLLECTION-GAMING",
+
+  "_comment_vercelDeployHook": "Create in Vercel: Project Settings -> Git -> Deploy Hooks. URL is a secret - do NOT commit your real config.json.",
+  "vercelDeployHook": "https://api.vercel.com/v1/integrations/deploy/<project_id>/<token>",
+
+  "iaPollIntervalSeconds": 30,
+  "iaPollMaxMinutes": 60,
+  "waitForThumbnail": false,
+  "delayedRedeployMinutes": 60,
+
+  "notifyOnPending": true,
+  "playSound": true
+}

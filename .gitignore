@@ -1,0 +1,23 @@
+# Secrets: holds the Vercel deploy hook URL among other things.
+# Use config.example.json as your starting template.
+config.json
+
+# Runtime artifacts
+logs/
+
+# Personal download lists (keep template only)
+download-list.txt
+*.list.txt
+
+# Temp / partial files from interrupted remuxes
+*.tmp
+*.mp4.tmp
+
+# Windows clutter
+Thumbs.db
+desktop.ini
+*.lnk
+
+# Editor folders
+.vscode/
+.idea/
