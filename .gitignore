@@ -4,6 +4,9 @@ config.json
 
 # Runtime artifacts
 logs/
+chat-linked.json
+chat-pending-links.json
+synced-vods.json
 
 # Personal download lists (keep template only)
 download-list.txt

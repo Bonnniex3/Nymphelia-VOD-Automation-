@@ -1,19 +1,11 @@
 {
-  "channel": "your_twitch_channel",
+  "_comment": "Multi-channel config. Shared settings live at the top level; each entry under 'channels' is one Twitch channel with its own folders, IA collection(s), and Vercel hook. Scripts pick a channel with -Channel <key>; defaultChannel is used when none is given.",
 
-  "paths": {
-    "incoming":      "C:\\vods\\incoming",
-    "pending":       "C:\\vods\\pending",
-    "approved":      "C:\\vods\\approved",
-    "archived":      "C:\\vods\\archived",
-    "rejected":      "C:\\vods\\rejected",
-    "redeployQueue": "C:\\vods\\redeploy-queue"
-  },
+  "defaultChannel": "channel_one",
 
   "streamlink": {
     "exe": "streamlink",
     "quality": "best",
-    "outputTemplate": "[{time:%m-%d-%y}] your_twitch_channel - {title}.ts",
     "extraArgs": ["--twitch-disable-ads", "--retry-streams", "60", "--retry-max", "0"]
   },
 
@@ -21,23 +13,71 @@
 
   "fileStableSeconds": 30,
 
-  "collections": {
-    "asmr":   "YOUR-IA-COLLECTION-ASMR",
-    "gaming": "YOUR-IA-COLLECTION-GAMING"
-  },
-  "itemRouting": [
-    { "keywords": ["asmr"], "itemId": "YOUR-IA-COLLECTION-ASMR" }
-  ],
-  "defaultItemId": "YOUR-IA-COLLECTION-GAMING",
-
-  "_comment_vercelDeployHook": "Create in Vercel: Project Settings -> Git -> Deploy Hooks. URL is a secret - do NOT commit your real config.json.",
-  "vercelDeployHook": "https://api.vercel.com/v1/integrations/deploy/<project_id>/<token>",
-
   "iaPollIntervalSeconds": 30,
   "iaPollMaxMinutes": 60,
   "waitForThumbnail": false,
   "delayedRedeployMinutes": 60,
 
-  "notifyOnPending": true,
-  "playSound": true
+  "channels": {
+    "channel_one": {
+      "_comment": "Manual-review channel: recordings wait in pending\\ until you approve them into a collection.",
+      "channel": "your_first_twitch_channel",
+      "autoApprove": false,
+      "outputTemplate": "[{time:%m-%d-%y}] your_first_twitch_channel - {title}.ts",
+
+      "paths": {
+        "incoming":      "C:\\vods\\incoming",
+        "pending":       "C:\\vods\\pending",
+        "approved":      "C:\\vods\\approved",
+        "archived":      "C:\\vods\\archived",
+        "rejected":      "C:\\vods\\rejected",
+        "redeployQueue": "C:\\vods\\redeploy-queue"
+      },
+
+      "collections": {
+        "asmr":   "YOUR-IA-COLLECTION-ASMR",
+        "gaming": "YOUR-IA-COLLECTION-GAMING"
+      },
+      "itemRouting": [
+        { "keywords": ["asmr"], "itemId": "YOUR-IA-COLLECTION-ASMR" }
+      ],
+      "defaultItemId": "YOUR-IA-COLLECTION-GAMING",
+
+      "_comment_vercelDeployHook": "Create in Vercel: Project Settings -> Git -> Deploy Hooks. URL is a secret - do NOT commit your real config.json.",
+      "vercelDeployHook": "https://api.vercel.com/v1/integrations/deploy/<project_id>/<token>",
+
+      "notifyOnPending": true,
+      "playSound": true
+    },
+
+    "channel_two": {
+      "_comment": "Auto-approve channel: no review step. Finished recordings go straight to upload using defaultItemId. Gets its own folder tree so it never collides with other channels.",
+      "_comment_externalUpload": "Optional. Set \"externalUpload\": true when someone else records + uploads this channel's VODs (to Internet Archive). install.ps1 then skips Recorder/Intake/Upload for it and runs only a chat-link watcher, which scans the collections/defaultItemId IA item(s) and links each VOD's Twitch chat via lib/ingest-chat.js. Requires chatReplay/supabase/twitchLogin (see below). Tune the scan cadence with \"chatSyncIntervalMinutes\" (default 30).",
+      "_comment_syncFromTwitch": "Optional. Set \"syncFromTwitch\": true for a channel you do NOT live-record but whose saved Twitch VODs you want mirrored to the site. install.ps1 then runs a vod-sync watcher (instead of a recorder) that every \"syncIntervalMinutes\" (default 360) compares the channel's Twitch VODs to what's already on its IA item(s), downloads up to \"syncMaxPerPass\" (default 5) missing ones into incoming\\, and lets intake+upload carry them to defaultItemId. Best paired with autoApprove:true. Force a pass now with sync-vods.bat (add 'dry' for a dry run).",
+      "_comment_deleteAfterUpload": "Optional. Set \"deleteAfterUpload\": true to delete each recording after upload instead of keeping a copy in archived\\. Only deletes when archive.org has CONFIRMED the file is visible; unconfirmed uploads still go to archived\\ for safety. Default false (keep everything).",
+      "channel": "your_second_twitch_channel",
+      "autoApprove": true,
+      "outputTemplate": "[{time:%m-%d-%y}] your_second_twitch_channel - {title}.ts",
+
+      "paths": {
+        "incoming":      "C:\\vods\\channel_two\\incoming",
+        "pending":       "C:\\vods\\channel_two\\pending",
+        "approved":      "C:\\vods\\channel_two\\approved",
+        "archived":      "C:\\vods\\channel_two\\archived",
+        "rejected":      "C:\\vods\\channel_two\\rejected",
+        "redeployQueue": "C:\\vods\\channel_two\\redeploy-queue"
+      },
+
+      "collections": {
+        "vods": "YOUR-SECOND-IA-COLLECTION"
+      },
+      "itemRouting": [],
+      "defaultItemId": "YOUR-SECOND-IA-COLLECTION",
+
+      "vercelDeployHook": "https://api.vercel.com/v1/integrations/deploy/<project_id>/<token>",
+
+      "notifyOnPending": false,
+      "playSound": false
+    }
+  }
 }

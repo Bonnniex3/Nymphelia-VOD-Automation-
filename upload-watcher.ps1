@@ -10,10 +10,25 @@
 #
 # Each loop iteration also checks the redeploy-queue and fires a single
 # coalesced deploy for any flags whose due-time has passed.
+#
+#   -Channel <key>  which channel block in config.json to watch.
+#                   Defaults to config.defaultChannel.
+
+param([string] $Channel)
 
 . "$PSScriptRoot\lib\common.ps1"
 
-$cfg = Get-Config
+$cfg = Get-Config -Channel $Channel
+Set-LogContext -Channel $cfg.channelKey
+
+# Only one upload watcher per channel - a duplicate would try to ia-upload the
+# same file at the same time (the exact bug that stranded a VOD in approved\).
+$instanceLock = Enter-SingleInstance -Name "$($cfg.channelKey)-upload"
+if (-not $instanceLock) {
+    Write-Log "Another upload watcher for '$($cfg.channelKey)' is already running; this instance exits." -Tag 'upload' -Level WARN
+    exit
+}
+
 Ensure-Folders -Config $cfg
 
 Write-Log "Upload watcher starting on $($cfg.paths.approved)" -Tag 'upload'
@@ -21,8 +36,18 @@ Write-Log "Upload watcher starting on $($cfg.paths.approved)" -Tag 'upload'
 function Invoke-IaUpload {
     param([string] $ItemId, [string] $FilePath)
     Write-Log "ia upload $ItemId  ($([System.IO.Path]::GetFileName($FilePath)))" -Tag 'upload'
-    & ia upload $ItemId $FilePath --retries=10
-    return $LASTEXITCODE
+    # Capture ia's own output so a failure logs the actual S3 error, not just an
+    # exit code. Written to a temp file (bounded) then the tail is logged on error.
+    $iaLog = Join-Path $env:TEMP ("ia-upload-{0}.out" -f $PID)
+    & ia upload $ItemId $FilePath --retries=10 *> $iaLog
+    $code = $LASTEXITCODE
+    if ($code -ne 0) {
+        $tail = @(Get-Content -LiteralPath $iaLog -Tail 10 -ErrorAction SilentlyContinue | Where-Object { $_ -and $_.Trim() })
+        if ($tail.Count -eq 0) { $tail = @('(ia produced no output)') }
+        foreach ($line in $tail) { Write-Log "ia: $($line.Trim())" -Tag 'upload' -Level WARN }
+    }
+    Remove-Item -LiteralPath $iaLog -Force -ErrorAction SilentlyContinue
+    return $code
 }
 
 function Wait-IaFileVisible {
@@ -125,7 +150,7 @@ $inflight = @{}
 
 while ($true) {
     try {
-        $cfg = Get-Config  # re-read each pass so config edits take effect
+        $cfg = Get-Config -Channel $Channel  # re-read each pass so config edits take effect
 
         # Pick up anything in approved\ OR its subfolders
         $files = Get-ChildItem -Path $cfg.paths.approved -Filter '*.mp4' -File -Recurse -ErrorAction SilentlyContinue
@@ -159,19 +184,45 @@ while ($true) {
                 Write-Log "IA confirms $name is live" -Tag 'upload'
             }
 
+            # ---- Chat replay (gated on chatReplay; strict no-op for other channels) ----
+            if ($cfg.chatReplay) {
+                $archiveId = "$itemId/$name"
+                $stem      = [System.IO.Path]::GetFileNameWithoutExtension($name)
+                $links     = Read-PendingLinks
+                $twitchId  = if ($links.ContainsKey($stem)) { $links[$stem] } else { $null }
+                Write-Log "Ingesting chat for $name" -Tag 'chat'
+                Invoke-ChatIngest -Config $cfg -ArchiveId $archiveId -TwitchId $twitchId
+                if ($twitchId) { Remove-PendingLink -Stem $stem }
+            }
+
             Trigger-Vercel -Url $cfg.vercelDeployHook -Reason "post-upload:$name" | Out-Null
 
             # Schedule the delayed redeploy so the IA-derived thumbnail
             # gets baked into vods.json on the next build
             Queue-DelayedRedeploy -Config $cfg -Reason "thumb-catchup:$name"
 
-            $dest = Join-Path $cfg.paths.archived $name
-            try {
-                # -LiteralPath so brackets in filename aren't treated as wildcards
-                Move-Item -LiteralPath $f.FullName -Destination $dest -Force
-                Write-Log "Archived locally: $name" -Tag 'upload'
-            } catch {
-                Write-Log "Archive move failed: $($_.Exception.Message)" -Tag 'upload' -Level ERROR
+            # deleteAfterUpload channels don't keep a local copy - but only delete
+            # when IA actually confirmed the file; an unconfirmed upload falls back
+            # to archived\ so the only copy is never destroyed on a maybe.
+            if ([bool]$cfg.deleteAfterUpload -and $visible) {
+                try {
+                    Remove-Item -LiteralPath $f.FullName -Force
+                    Write-Log "Deleted local copy (IA-confirmed): $name" -Tag 'upload'
+                } catch {
+                    Write-Log "Delete failed: $($_.Exception.Message)" -Tag 'upload' -Level ERROR
+                }
+            } else {
+                if ([bool]$cfg.deleteAfterUpload) {
+                    Write-Log "deleteAfterUpload set but IA never confirmed $name - keeping it in archived\ for safety." -Tag 'upload' -Level WARN
+                }
+                $dest = Join-Path $cfg.paths.archived $name
+                try {
+                    # -LiteralPath so brackets in filename aren't treated as wildcards
+                    Move-Item -LiteralPath $f.FullName -Destination $dest -Force
+                    Write-Log "Archived locally: $name" -Tag 'upload'
+                } catch {
+                    Write-Log "Archive move failed: $($_.Exception.Message)" -Tag 'upload' -Level ERROR
+                }
             }
 
             $inflight.Remove($f.FullName) | Out-Null
