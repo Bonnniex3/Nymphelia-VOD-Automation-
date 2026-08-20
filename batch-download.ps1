@@ -22,14 +22,15 @@
 # drop these into C:\vods\pending\ they'll flow through the normal pipeline.
 
 param(
-    [string] $InputFile
+    [string] $InputFile,
+    [string] $Channel
 )
 
 . "$PSScriptRoot\lib\common.ps1"
-$cfg = Get-Config
+$cfg = Get-Config -Channel $Channel
 
 $OUTPUT_DIR = "C:\Users\bonni\Videos\archive"
-$CHANNEL    = $cfg.channel   # "nymphelia"
+$CHANNEL    = $cfg.channel   # e.g. "nymphelia" / "Minorikyun"
 
 if (-not (Test-Path -LiteralPath $OUTPUT_DIR)) {
     New-Item -ItemType Directory -Path $OUTPUT_DIR -Force | Out-Null
@@ -126,7 +127,7 @@ foreach ($e in $entries) {
     Get-ChildItem -LiteralPath $OUTPUT_DIR -Filter '*.ts' -File -ErrorAction SilentlyContinue |
         ForEach-Object { $beforeTs[$_.FullName] = $true }
 
-    $tsTemplate = Join-Path $OUTPUT_DIR "[$date] {title}.ts"
+    $tsTemplate = Join-Path $OUTPUT_DIR "[$date] $CHANNEL - {title}.ts"
     $slArgs = @(
         '--twitch-disable-ads'
         '--output', $tsTemplate
@@ -165,6 +166,17 @@ foreach ($e in $entries) {
     try { Remove-Item -LiteralPath $ts.FullName -Force } catch {}
     Write-Host "DONE -> $mp4Path" -ForegroundColor Green
     $ok++
+
+    # ---- Chat replay (gated on chatReplay; no-op for other channels) ----
+    if ($cfg.chatReplay) {
+        $twitchId = if ($url -match '/videos/(\d+)') { $matches[1] } else { $null }
+        if ($twitchId) {
+            $stem = [System.IO.Path]::GetFileNameWithoutExtension($mp4Path)
+            Write-Host "  ingesting chat for VOD $twitchId ..." -ForegroundColor Gray
+            Invoke-ChatIngest -Config $cfg -TwitchId $twitchId   # chat now; link created at upload
+            Save-PendingLink -Stem $stem -TwitchId $twitchId
+        }
+    }
 }
 
 Write-Host ""

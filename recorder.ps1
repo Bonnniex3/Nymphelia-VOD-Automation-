@@ -1,10 +1,25 @@
 # Stage 1: Records Twitch streams via streamlink.
 # Streamlink polls Twitch internally (--retry-streams), so this script is mostly
 # a watchdog that restarts streamlink if it ever exits.
+#
+#   -Channel <key>  which channel block in config.json to record.
+#                   Defaults to config.defaultChannel.
+
+param([string] $Channel)
 
 . "$PSScriptRoot\lib\common.ps1"
 
-$cfg = Get-Config
+$cfg = Get-Config -Channel $Channel
+Set-LogContext -Channel $cfg.channelKey
+
+# Only one recorder per channel - a duplicate would run a second streamlink
+# writing to the same file. Keep $instanceLock referenced for the whole run.
+$instanceLock = Enter-SingleInstance -Name "$($cfg.channelKey)-recorder"
+if (-not $instanceLock) {
+    Write-Log "Another recorder for '$($cfg.channelKey)' is already running; this instance exits." -Tag 'recorder' -Level WARN
+    exit
+}
+
 Ensure-Folders -Config $cfg
 
 $channelUrl = "twitch.tv/$($cfg.channel)"

@@ -7,14 +7,32 @@
 #   .mp4 - a manually-dropped file (or a legacy recording). Moved as-is to
 #          pending\ without remuxing.
 #
-# In both cases the final .mp4 ends up in pending\ for the human approval step.
+# In both cases the final .mp4 ends up in pending\ for the human approval step,
+# UNLESS the channel is autoApprove - then it skips pending\ and drops the .mp4
+# straight into approved\ so it uploads with no review.
+#
+#   -Channel <key>  which channel block in config.json to watch.
+#                   Defaults to config.defaultChannel.
+
+param([string] $Channel)
 
 . "$PSScriptRoot\lib\common.ps1"
 
-$cfg = Get-Config
+$cfg = Get-Config -Channel $Channel
+Set-LogContext -Channel $cfg.channelKey
+
+# Only one intake watcher per channel - a duplicate would double-remux files.
+$instanceLock = Enter-SingleInstance -Name "$($cfg.channelKey)-intake"
+if (-not $instanceLock) {
+    Write-Log "Another intake watcher for '$($cfg.channelKey)' is already running; this instance exits." -Tag 'intake' -Level WARN
+    exit
+}
+
 Ensure-Folders -Config $cfg
 
-Write-Log "Intake watcher starting on $($cfg.paths.incoming)" -Tag 'intake'
+$autoApprove = [bool]$cfg.autoApprove
+$gate = if ($autoApprove) { 'auto-approve (no review)' } else { 'manual review' }
+Write-Log "Intake watcher starting on $($cfg.paths.incoming)  [$gate]" -Tag 'intake'
 
 # Track files we're already processing so we don't double-handle
 $inflight = @{}
@@ -29,8 +47,14 @@ while ($true) {
             $inflight[$f.FullName] = $true
 
             Start-Job -ScriptBlock {
-                param($scriptRoot, $filePath, $pendingPath, $stableSeconds, $ffmpegExe)
+                param($scriptRoot, $filePath, $channel, $autoApprove, $pendingPath, $approvedPath, $stableSeconds, $ffmpegExe)
                 . "$scriptRoot\lib\common.ps1"
+                Set-LogContext -Channel $channel
+
+                # autoApprove channels skip pending\ and go straight to approved\;
+                # from there the upload watcher routes on defaultItemId.
+                if ($autoApprove) { $destDir = $approvedPath; $stage = 'approved' }
+                else              { $destDir = $pendingPath;  $stage = 'pending'  }
 
                 $name = Split-Path $filePath -Leaf
                 $ext  = [System.IO.Path]::GetExtension($filePath).ToLower()
@@ -42,8 +66,9 @@ while ($true) {
                     return
                 }
 
+                # Produce the final .mp4 path to move. For .ts we remux first;
+                # for .mp4 we move the file as-is.
                 if ($ext -eq '.ts') {
-                    # Remux to .mp4 in the same folder, then move to pending.
                     $base   = [System.IO.Path]::GetFileNameWithoutExtension($filePath)
                     $folder = Split-Path -Parent $filePath
                     $mp4    = Join-Path $folder "$base.mp4"
@@ -62,31 +87,27 @@ while ($true) {
                     try { Remove-Item -LiteralPath $filePath -Force } catch {
                         Write-Log "Could not delete source .ts: $($_.Exception.Message)" -Tag 'intake' -Level WARN
                     }
-
-                    # Move the new .mp4 to pending
-                    $cfg = Get-Config
-                    $dest = Join-Path $pendingPath ([System.IO.Path]::GetFileName($mp4))
-                    try {
-                        Move-Item -LiteralPath $mp4 -Destination $dest -Force
-                        Write-Log "Moved to pending: $([System.IO.Path]::GetFileName($mp4))" -Tag 'intake'
-                        Notify-Pending -FileName ([System.IO.Path]::GetFileName($mp4)) -Config $cfg
-                    } catch {
-                        Write-Log "Move failed: $($_.Exception.Message)" -Tag 'intake' -Level ERROR
-                    }
+                    $moveSrc = $mp4
                 }
                 else {
-                    # Already .mp4 - just move as-is
-                    $cfg = Get-Config
-                    $dest = Join-Path $pendingPath $name
-                    try {
-                        Move-Item -LiteralPath $filePath -Destination $dest -Force
-                        Write-Log "Moved to pending: $name" -Tag 'intake'
-                        Notify-Pending -FileName $name -Config $cfg
-                    } catch {
-                        Write-Log "Move failed: $($_.Exception.Message)" -Tag 'intake' -Level ERROR
-                    }
+                    # Already .mp4 - move as-is
+                    $moveSrc = $filePath
                 }
-            } -ArgumentList $PSScriptRoot, $f.FullName, $cfg.paths.pending, $cfg.fileStableSeconds, $cfg.ffmpegExe | Out-Null
+
+                $finalName = [System.IO.Path]::GetFileName($moveSrc)
+                $dest      = Join-Path $destDir $finalName
+                try {
+                    Move-Item -LiteralPath $moveSrc -Destination $dest -Force
+                    Write-Log "Moved to ${stage}: $finalName" -Tag 'intake'
+                    if ($autoApprove) {
+                        Write-Log "Auto-approved (no review): $finalName" -Tag 'intake'
+                    } else {
+                        Notify-Pending -FileName $finalName -Config (Get-Config -Channel $channel)
+                    }
+                } catch {
+                    Write-Log "Move failed: $($_.Exception.Message)" -Tag 'intake' -Level ERROR
+                }
+            } -ArgumentList $PSScriptRoot, $f.FullName, $cfg.channelKey, $autoApprove, $cfg.paths.pending, $cfg.paths.approved, $cfg.fileStableSeconds, $cfg.ffmpegExe | Out-Null
         }
 
         # Reap finished jobs
