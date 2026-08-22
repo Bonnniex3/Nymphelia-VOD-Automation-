@@ -1,6 +1,12 @@
 # Shared helpers: config loading, logging, paths.
 # Dot-source from each script:  . "$PSScriptRoot\lib\common.ps1"
 
+# Windows PowerShell 5.1 sometimes negotiates a broken TLS 1.3 handshake in
+# scheduled-task context ("Se ha terminado la conexión: Error inesperado de
+# envío" from Invoke-RestMethod). Force TLS 1.2 - every API we talk to
+# (Twitch GQL, archive.org, Vercel, Supabase) supports it.
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 } catch { }
+
 # $PSCommandPath inside this dot-sourced file is always lib\common.ps1,
 # regardless of who sourced us. So Root is its parent's parent.
 $script:Root       = Split-Path -Parent (Split-Path -Parent $PSCommandPath)
