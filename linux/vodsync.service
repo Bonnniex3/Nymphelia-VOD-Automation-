@@ -1,0 +1,26 @@
+[Unit]
+Description=VOD sync (twitch -> archive.org)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=azureuser
+WorkingDirectory=/opt/vodsync
+ExecStart=/opt/vodsync/venv/bin/python /opt/vodsync/vodsync.py --once
+
+# A pass is one VOD at a time; 6h is generous even for a slow Twitch CDN.
+# The point is that a HUNG pass gets killed instead of sitting forever -
+# the failure mode that silently stopped recording on the Windows box.
+TimeoutStartSec=6h
+KillMode=mixed
+KillSignal=SIGTERM
+
+# 1 vCPU shared with the discord bot: stay out of its way.
+Nice=10
+IOSchedulingClass=idle
+CPUWeight=20
+MemoryMax=600M
+
+[Install]
+WantedBy=multi-user.target

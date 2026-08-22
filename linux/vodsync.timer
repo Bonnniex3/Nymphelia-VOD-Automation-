@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the VOD sync every 6 hours
+
+[Timer]
+OnCalendar=*-*-* 00,06,12,18:15:00
+# Catch up after a reboot / downtime instead of waiting for the next slot.
+Persistent=true
+# Don't let every channel's poll hit Twitch at the exact same second.
+RandomizedDelaySec=10m
+
+[Install]
+WantedBy=timers.target

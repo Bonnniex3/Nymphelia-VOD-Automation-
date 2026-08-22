@@ -1,0 +1,27 @@
+{
+  "_comment": "Linux (VPS) config for vodsync.py. Copy to config.json and fill in the deploy hooks. config.json holds secrets - keep it chmod 600 and never commit it.",
+
+  "streamlinkExe": "/opt/vodsync/venv/bin/streamlink",
+  "ffmpegExe": "/usr/bin/ffmpeg",
+  "iaExe": "/opt/vodsync/venv/bin/ia",
+  "quality": "best",
+
+  "channels": {
+    "example_channel": {
+      "channel": "your_twitch_login",
+      "syncFromTwitch": true,
+      "syncMaxPerPass": 2,
+      "deleteAfterUpload": true,
+      "workDir": "/opt/vodsync/work/example_channel",
+
+      "_comment_collections": "Every item listed here is scanned to work out what's already archived; defaultItemId is where new uploads go. On a 1 TiB rollover, add the new item and point defaultItemId at it.",
+      "collections": {
+        "current": "YOUR-IA-ITEM-2",
+        "full": "YOUR-IA-ITEM"
+      },
+      "defaultItemId": "YOUR-IA-ITEM-2",
+
+      "vercelDeployHook": "https://api.vercel.com/v1/integrations/deploy/<project>/<token>"
+    }
+  }
+}
