@@ -425,9 +425,16 @@ def sync_channel(key, ch, cfg, state, dry_run=False):
             continue
         if v["id"] in claimed:
             if status != "archived":
-                state[v["id"]] = "archived"
+                state[v["id"]] = "archived"     # publishing caught up
                 dirty = True
             continue
+        if status.startswith("uploaded:"):
+            hours = (datetime.now(timezone.utc)
+                     - datetime.fromisoformat(status.split(":", 1)[1])).total_seconds() / 3600
+            if hours < 48:
+                log.info("  %s uploaded %.1fh ago, archive.org still publishing it", v["id"], hours)
+                continue
+            log.warning("  %s uploaded %.0fh ago and never appeared - fetching again", v["id"], hours)
         missing.append(v)
 
     if not missing:
@@ -477,15 +484,20 @@ def sync_channel(key, ch, cfg, state, dry_run=False):
             log.error("    upload failed; keeping file for next pass")
             continue
 
-        if ia_confirms(item_id, target.name):
-            log.info("    archive.org confirms %s", target.name)
-            if ch.get("deleteAfterUpload", True):
-                target.unlink(missing_ok=True)
-                log.info("    deleted local copy (%.1f GB free)", free_gb(work))
+        # A successful `ia upload` means archive.org has the bytes; publishing
+        # them into the item is a queued task on their side that can lag for
+        # hours. Confirm briefly, then free the disk either way - waiting for
+        # publication before deleting lets one slow task wedge the channel.
+        if ia_confirms(item_id, target.name, timeout_min=10):
+            log.info("    archive.org published %s", target.name)
+            state[v["id"]] = "archived"
         else:
-            log.warning("    archive.org never confirmed - keeping local copy")
+            log.info("    accepted by archive.org, still queued for publishing")
+            state[v["id"]] = "uploaded:" + datetime.now(timezone.utc).isoformat()
+        if ch.get("deleteAfterUpload", True):
+            target.unlink(missing_ok=True)
+            log.info("    deleted local copy (%.1f GB free)", free_gb(work))
 
-        state[v["id"]] = "archived"
         dirty = True
         uploaded += 1
 
