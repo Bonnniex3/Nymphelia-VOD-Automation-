@@ -150,6 +150,17 @@ def ia_files(item_id):
     return out
 
 
+def ia_file_sizes(item_id):
+    """{filename: size} for an item's originals, or None if unreadable."""
+    try:
+        meta = http_json(f"https://archive.org/metadata/{item_id}", timeout=60, tries=3)
+    except Exception as exc:
+        log.warning("archive.org metadata failed for %s: %s", item_id, exc)
+        return None
+    return {f["name"]: int(f.get("size") or 0)
+            for f in (meta.get("files") or []) if f.get("source") == "original"}
+
+
 def parse_seconds(value):
     if not value:
         return None
@@ -294,7 +305,7 @@ def ia_upload(item_id, path, cfg):
     return True
 
 
-def ia_confirms(item_id, filename, timeout_min=30):
+def ia_confirms(item_id, filename, timeout_min=45):
     """Poll until archive.org lists the file (so deleting locally is safe)."""
     deadline = time.time() + timeout_min * 60
     while time.time() < deadline:
@@ -315,6 +326,47 @@ def fire_hook(url, reason):
         log.warning("  deploy hook failed: %s", exc)
 
 
+def reconcile_workdir(ch, cfg):
+    """
+    Clear files an earlier pass left behind: uploaded but not yet listed by
+    archive.org (its indexing can lag well past our confirmation window), or
+    interrupted mid-flight.
+
+    Without this, ONE unconfirmed file wedges the channel permanently - it
+    holds disk, the next VOD then fails its free-space check, and every later
+    pass stops in exactly the same place.
+    """
+    work = Path(ch["workDir"])
+
+    for part in work.glob("*.part.mp4"):      # interrupted download, never usable
+        log.info("  discarding partial download %s", part.name[:50])
+        part.unlink(missing_ok=True)
+
+    leftovers = sorted(work.glob("*.mp4"))
+    if not leftovers:
+        return
+    item_id = ch["defaultItemId"]
+    remote = ia_file_sizes(item_id)
+    if remote is None:
+        log.warning("  %d leftover file(s) but archive.org unreadable - leaving them", len(leftovers))
+        return
+
+    for path in leftovers:
+        local = path.stat().st_size
+        size = remote.get(path.name)
+        if size == local:
+            path.unlink(missing_ok=True)
+            log.info("  leftover already on archive.org, deleted locally: %s", path.name[:50])
+            continue
+        why = "never uploaded" if size is None else f"size mismatch (local {local}, remote {size})"
+        log.info("  leftover %s - re-uploading %s", why, path.name[:50])
+        if ia_upload(item_id, path, cfg) and ia_confirms(item_id, path.name, timeout_min=20):
+            path.unlink(missing_ok=True)
+            log.info("  re-upload confirmed, deleted locally")
+        else:
+            log.warning("  re-upload not confirmed; will retry next pass")
+
+
 # --------------------------------------------------------------------------
 # one channel
 # --------------------------------------------------------------------------
@@ -324,6 +376,7 @@ def sync_channel(key, ch, cfg, state, dry_run=False):
 
     work = Path(ch["workDir"])
     work.mkdir(parents=True, exist_ok=True)
+    reconcile_workdir(ch, cfg)
 
     try:
         vods = twitch_vods(login)
