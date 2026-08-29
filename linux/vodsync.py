@@ -418,6 +418,7 @@ def sync_channel(key, ch, cfg, state, dry_run=False):
                 claimed.add(vid)
 
     dirty = False
+    published = 0      # uploads archive.org has published since the last pass
     missing = []
     for v in eligible:
         status = str(state.get(v["id"], ""))
@@ -425,7 +426,13 @@ def sync_channel(key, ch, cfg, state, dry_run=False):
             continue
         if v["id"] in claimed:
             if status != "archived":
-                state[v["id"]] = "archived"     # publishing caught up
+                if status.startswith("uploaded:"):
+                    # It went live on archive.org only now, so the site build
+                    # fired at upload time could not have included it. This is
+                    # the point at which a rebuild actually picks it up.
+                    published += 1
+                    log.info("  %s is now published on archive.org", v["id"])
+                state[v["id"]] = "archived"
                 dirty = True
             continue
         if status.startswith("uploaded:"):
@@ -436,6 +443,9 @@ def sync_channel(key, ch, cfg, state, dry_run=False):
                 continue
             log.warning("  %s uploaded %.0fh ago and never appeared - fetching again", v["id"], hours)
         missing.append(v)
+
+    if published:
+        fire_hook(ch.get("vercelDeployHook"), f"{published} newly published")
 
     if not missing:
         log.info("  up to date (%d eligible VODs checked)", len(eligible))
@@ -502,7 +512,12 @@ def sync_channel(key, ch, cfg, state, dry_run=False):
         uploaded += 1
 
     if uploaded:
-        fire_hook(ch.get("vercelDeployHook"), f"{uploaded} new VOD(s)")
+        # Fires only for VODs archive.org published within the 10-min window;
+        # the rest get their rebuild from the `published` branch on a later
+        # pass, once the file is actually visible to the site build.
+        confirmed = sum(1 for v in batch if str(state.get(v["id"], "")) == "archived")
+        if confirmed:
+            fire_hook(ch.get("vercelDeployHook"), f"{confirmed} new VOD(s)")
     return uploaded if uploaded else (-1 if dirty else 0)
 
 
