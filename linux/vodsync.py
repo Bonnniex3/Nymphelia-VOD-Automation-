@@ -92,16 +92,20 @@ def http_json(url, data=None, headers=None, timeout=60, tries=3):
     raise last
 
 
-def gql(query, variables):
-    return http_json(TWITCH_GQL, {"query": query, "variables": variables},
-                     {"Client-ID": TWITCH_CLIENT_ID}, timeout=30)
+def gql(query, variables, token=None):
+    # A token is only needed for channels whose VODs are subscriber-only -
+    # unauthenticated requests don't list them at all.
+    headers = {"Client-ID": TWITCH_CLIENT_ID}
+    if token:
+        headers["Authorization"] = f"OAuth {token}"
+    return http_json(TWITCH_GQL, {"query": query, "variables": variables}, headers, timeout=30)
 
 
-def twitch_vods(login):
+def twitch_vods(login, token=None):
     """The channel's saved broadcasts, oldest first."""
     q = ("query($login:String!){user(login:$login){videos"
          "(first:100,type:ARCHIVE,sort:TIME){edges{node{id title publishedAt lengthSeconds}}}}}")
-    data = gql(q, {"login": login})
+    data = gql(q, {"login": login}, token)
     user = (data.get("data") or {}).get("user")
     if user is None:
         # Twitch answered but gave us no user object - rate limiting or a
@@ -121,9 +125,9 @@ def twitch_vods(login):
     return out
 
 
-def is_live(login):
+def is_live(login, token=None):
     try:
-        data = gql("query($l:String!){user(login:$l){stream{id}}}", {"l": login})
+        data = gql("query($l:String!){user(login:$l){stream{id}}}", {"l": login}, token)
         return bool(((data.get("data") or {}).get("user") or {}).get("stream"))
     except Exception:
         return False
@@ -250,7 +254,7 @@ def free_gb(path):
     return shutil.disk_usage(path).free / GB
 
 
-def download_and_remux(vod, out_path, cfg, dry_run=False):
+def download_and_remux(vod, out_path, cfg, token=None, dry_run=False):
     """
     streamlink -> stdout -> ffmpeg -> faststart mp4.
 
@@ -261,7 +265,16 @@ def download_and_remux(vod, out_path, cfg, dry_run=False):
     tmp = out_path.with_suffix(".part.mp4")
     tmp.unlink(missing_ok=True)
 
-    sl = [cfg["streamlinkExe"], "--twitch-disable-ads", "--stdout", url, cfg.get("quality", "best")]
+    sl = [cfg["streamlinkExe"], "--twitch-disable-ads"]
+    if token:
+        # Handed over in a 0600 config file rather than on the command line:
+        # argv is world-readable via `ps`, and this token authenticates the
+        # whole Twitch account, not just the one channel.
+        auth_conf = Path(cfg.get("streamlinkAuthFile", "/opt/vodsync/.streamlink-auth"))
+        auth_conf.write_text(f"twitch-api-header=Authorization=OAuth {token}\n")
+        auth_conf.chmod(0o600)
+        sl += ["--config", str(auth_conf)]
+    sl += ["--stdout", url, cfg.get("quality", "best")]
     # Video + audio only. Twitch's HLS carries a timed_id3 metadata track that
     # MP4 cannot hold ("could not find tag for codec timed_id3"); the trailing
     # ? makes each mapping optional so a stream-less VOD doesn't abort.
@@ -372,14 +385,20 @@ def reconcile_workdir(ch, cfg):
 # --------------------------------------------------------------------------
 def sync_channel(key, ch, cfg, state, dry_run=False):
     login = ch["channel"].lower()
-    log.info("=== %s ===", key)
+    # Only channels that opt in use the account token, so the existing public
+    # channels keep making plain unauthenticated requests.
+    token = cfg.get("twitchAuthToken") if ch.get("needsAuth") else None
+    if ch.get("needsAuth") and not token:
+        log.error("  %s needs auth but no twitchAuthToken is set - skipping", key)
+        return 0
+    log.info("=== %s ===%s", key, "  (authenticated)" if token else "")
 
     work = Path(ch["workDir"])
     work.mkdir(parents=True, exist_ok=True)
     reconcile_workdir(ch, cfg)
 
     try:
-        vods = twitch_vods(login)
+        vods = twitch_vods(login, token)
     except Exception as exc:
         log.error("  twitch VOD list failed: %s", exc)
         return 0
@@ -389,7 +408,7 @@ def sync_channel(key, ch, cfg, state, dry_run=False):
 
     # Skip the in-progress broadcast, and anything too fresh to have finalised.
     now = datetime.now(timezone.utc)
-    live = is_live(login)
+    live = is_live(login, token)
     newest = vods[-1]
     newest_hot = live and (now - newest["published"]) < timedelta(hours=24)
     eligible = []
@@ -495,7 +514,7 @@ def sync_channel(key, ch, cfg, state, dry_run=False):
             log.info("    [dry-run] would download ~%.1f GB -> %s", estimate_gb(v["seconds"]), item_id)
             continue
 
-        if not download_and_remux(v, target, cfg):
+        if not download_and_remux(v, target, cfg, token):
             attempts = int(state.get(v["id"], 0)) if str(state.get(v["id"], "0")).isdigit() else 0
             attempts += 1
             state[v["id"]] = "gaveup" if attempts >= MAX_ATTEMPTS else attempts
