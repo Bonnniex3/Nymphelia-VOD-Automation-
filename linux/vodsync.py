@@ -101,28 +101,41 @@ def gql(query, variables, token=None):
     return http_json(TWITCH_GQL, {"query": query, "variables": variables}, headers, timeout=30)
 
 
-def twitch_vods(login, token=None):
-    """The channel's saved broadcasts, oldest first."""
+def twitch_vods(login, token=None, tries=4):
+    """
+    The channel's saved broadcasts, oldest first.
+
+    Twitch fails this query intermittently (~1 call in 4) in a way that is easy
+    to misread: it answers 200 with `data.user` populated but an EMPTY videos
+    list, and reports the failure only in a sibling `errors` array
+    ({"message": "service error", "path": ["user","videos"]}). Taken at face
+    value that looks like "this channel has no VODs", so the pass reports
+    itself up to date and silently archives nothing. Retry, and if it never
+    succeeds raise rather than pretending the channel is empty.
+    """
     q = ("query($login:String!){user(login:$login){videos"
          "(first:100,type:ARCHIVE,sort:TIME){edges{node{id title publishedAt lengthSeconds}}}}}")
-    data = gql(q, {"login": login}, token)
-    user = (data.get("data") or {}).get("user")
-    if user is None:
-        # Twitch answered but gave us no user object - rate limiting or a
-        # transient API fault. Must NOT be read as "channel has no VODs":
-        # that would look like "nothing to do" and silently skip the channel.
-        raise RuntimeError("twitch returned no user object (rate limited?)")
-    out = []
-    for edge in ((user.get("videos") or {}).get("edges") or []):
-        n = edge["node"]
-        out.append({
-            "id": str(n["id"]),
-            "title": n["title"] or "",
-            "published": datetime.fromisoformat(n["publishedAt"].replace("Z", "+00:00")),
-            "seconds": float(n.get("lengthSeconds") or 0),
-        })
-    out.sort(key=lambda v: v["published"])
-    return out
+    last = None
+    for attempt in range(1, tries + 1):
+        data = gql(q, {"login": login}, token)
+        errors = data.get("errors")
+        user = (data.get("data") or {}).get("user")
+        if user is not None and not errors:
+            out = []
+            for edge in ((user.get("videos") or {}).get("edges") or []):
+                n = edge["node"]
+                out.append({
+                    "id": str(n["id"]),
+                    "title": n["title"] or "",
+                    "published": datetime.fromisoformat(n["publishedAt"].replace("Z", "+00:00")),
+                    "seconds": float(n.get("lengthSeconds") or 0),
+                })
+            out.sort(key=lambda v: v["published"])
+            return out
+        last = errors or "no user object"
+        if attempt < tries:
+            time.sleep(4 * attempt)
+    raise RuntimeError(f"twitch videos query failed after {tries} attempts: {last}")
 
 
 def is_live(login, token=None):
