@@ -469,10 +469,24 @@ def sync_channel(key, ch, cfg, state, dry_run=False):
         item_id = ch["defaultItemId"]
         # Estimate + error margin + a hard reserve that is never consumed, so a
         # big VOD can't fill the disk out from under the rest of the box.
-        need = estimate_gb(v["seconds"]) * 1.3 + cfg.get("reserveGB", 4)
+        # The margin is small because the estimate tracks reality closely
+        # (8.7 GB predicted vs 8.77 actual); an over-generous one made long
+        # streams permanently unfetchable on a small disk.
+        est = estimate_gb(v["seconds"])
+        need = est * 1.10 + cfg.get("reserveGB", 2)
 
         log.info("  VOD %s  [%s] %s", v["id"], stamp, v["title"][:60])
         if free_gb(work) < need:
+            total = shutil.disk_usage(work).total / GB
+            if need > total * 0.9:
+                # No amount of waiting frees enough - the disk is simply too
+                # small for this VOD. Say so plainly instead of retrying
+                # silently on every pass forever.
+                log.error("    VOD needs ~%.1f GB but the disk is only %.0f GB - cannot fetch "
+                          "this one without more space; skipping it", need, total)
+                state[v["id"]] = "gaveup"
+                dirty = True
+                continue
             log.warning("    only %.1f GB free, need ~%.1f GB - stopping this pass",
                         free_gb(work), need)
             break
