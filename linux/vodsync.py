@@ -214,19 +214,34 @@ def title_score(a, b, channel):
     return len(ta & tb) / len(ta | tb)
 
 
+# "[M-D-YY] channel - title.mp4" - what this pipeline writes.
 FILENAME_RE = re.compile(r"^\[(\d{1,2})-(\d{1,2})-(\d{2,4})\]\s*(.*?)(?:\.(?:mp4|mkv|webm|ts))?$", re.I)
+# "channel - YYYY-MM-DD - title - [id].mp4" - an older convention some items
+# were filled with by hand. Without it those VODs parse as unrecognised, so
+# they never claim their Twitch id and get downloaded and uploaded a second
+# time under the other naming scheme.
+FILENAME_ALT_RE = re.compile(
+    r"^[A-Za-z0-9_.]+\s*-\s*(\d{4})-(\d{1,2})-(\d{1,2})\s*-\s*(.*?)(?:\.(?:mp4|mkv|webm|ts))?$", re.I)
+# trailing " - [1234567890]" that the alternate convention appends
+TRAILING_ID_RE = re.compile(r"\s*-\s*\[\d+\]\s*$")
 
 
 def parse_filename(name):
-    """'[M-D-YY] channel - title.mp4' -> (date, title) or None."""
+    """Archive filename -> (date, title), for either naming convention."""
     m = FILENAME_RE.match(name)
-    if not m:
-        return None
-    mo, day, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+    if m:
+        mo, day, year = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        title = m.group(4)
+    else:
+        m = FILENAME_ALT_RE.match(name)
+        if not m:
+            return None
+        year, mo, day = int(m.group(1)), int(m.group(2)), int(m.group(3))
+        title = m.group(4)
     if year < 100:
         year += 2000
     try:
-        return datetime(year, mo, day).date(), m.group(4)
+        return datetime(year, mo, day).date(), TRAILING_ID_RE.sub("", title)
     except ValueError:
         return None
 
