@@ -6,7 +6,31 @@
   "iaExe": "/opt/vodsync/venv/bin/ia",
   "quality": "best",
 
+  "_comment_timezone": "Timezone for the [MM-DD-YY] filename stamp. The VM runs UTC, so without this an evening stream gets stamped the NEXT day and sorts wrong against files named on a local-time machine.",
+  "timezone": "America/Mexico_City",
+
+  "_comment_lockFile": "Held by vodrec while recording or uploading; vodsync tests it and defers so a VOD download can't eat the disk during a live capture.",
+  "lockFile": "/opt/vodsync/.recording.lock",
+
   "channels": {
+
+    "example_live_channel": {
+      "_comment": "LIVE RECORDED ONLY - for a channel whose Twitch VODs have DMCA-muted audio, so the saved VOD is not an acceptable source. NEVER set syncFromTwitch here; vodrec refuses to start if both are set.",
+      "channel": "your_twitch_login",
+      "liveRecord": true,
+      "workDir": "/mnt/vodwork/example_live_channel",
+      "deleteAfterUpload": true,
+
+      "collections": { "gaming": "YOUR-IA-ITEM" },
+      "defaultItemId": "YOUR-IA-ITEM",
+
+      "_comment_tuning": "pollSeconds: how often to ask Twitch if she's live. stallMinutes: no growth in the output file for this long means a hung streamlink - kill and restart. liveRestart: pull back the opening seconds lost between going live and being noticed.",
+      "pollSeconds": 60,
+      "stallMinutes": 10,
+      "liveRestart": true,
+
+      "vercelDeployHook": "https://api.vercel.com/v1/integrations/deploy/<project>/<token>"
+    },
     "example_channel": {
       "channel": "your_twitch_login",
       "syncFromTwitch": true,

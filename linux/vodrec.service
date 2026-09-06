@@ -1,0 +1,49 @@
+[Unit]
+Description=Live stream recorder (twitch -> archive.org)
+After=network-online.target
+Wants=network-online.target
+# The work disk must be mounted before we start - on Azure it is not
+# guaranteed to be there the moment multi-user.target is reached.
+RequiresMountsFor=/mnt/vodwork
+# A crash loop must not hammer Twitch.
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=azureuser
+WorkingDirectory=/opt/vodsync
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/vodsync/venv/bin/python /opt/vodsync/vodrec.py --channel nyaphelia
+
+Restart=always
+RestartSec=30
+
+# NOT TimeoutStartSec - that is a Type=oneshot concept and does nothing for a
+# resident service. A hung capture is caught by the in-process stall watchdog
+# (no file growth for stallMinutes), which is what vodsync.service's timeout
+# does for a pass.
+
+# SIGTERM the python only, not the whole cgroup, so it can stop streamlink
+# first and let ffmpeg drain the pipe and write its trailer. Killing the group
+# outright would truncate the recording.
+KillMode=mixed
+KillSignal=SIGTERM
+TimeoutStopSec=180
+
+# streamlink (~80M) + ffmpeg copy into fragmented mp4 (~40M) + python (~25M).
+# Fragmented output means RSS does not grow with recording length - the plain
+# mp4 muxer accumulates the whole sample index in RAM, which on a 7h capture
+# would be a real problem on an 893 MiB box.
+MemoryMax=450M
+
+# Deliberately NOT Nice=10 / IOSchedulingClass=idle like vodsync.service.
+# Sync work is retryable; a live stream is not. An idle-class recorder gets
+# starved whenever anything else touches the disk and starts dropping segments.
+Nice=0
+CPUWeight=100
+IOSchedulingClass=best-effort
+IOSchedulingPriority=4
+
+[Install]
+WantedBy=multi-user.target

@@ -9,10 +9,11 @@ User=azureuser
 WorkingDirectory=/opt/vodsync
 ExecStart=/opt/vodsync/venv/bin/python /opt/vodsync/vodsync.py --once
 
-# A pass is one VOD at a time; 6h is generous even for a slow Twitch CDN.
-# The point is that a HUNG pass gets killed instead of sitting forever -
-# the failure mode that silently stopped recording on the Windows box.
-TimeoutStartSec=6h
+# A pass is one VOD at a time. The point is that a HUNG pass gets killed
+# instead of sitting forever - the failure mode that silently stopped
+# recording on the Windows box. Sized for a full backfill of a channel, not
+# for one VOD; a normal pass is minutes.
+TimeoutStartSec=24h
 KillMode=mixed
 KillSignal=SIGTERM
 

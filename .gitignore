@@ -24,3 +24,7 @@ desktop.ini
 # Editor folders
 .vscode/
 .idea/
+
+# Python bytecode (vodrec imports vodsync, so this appears on the VM too)
+__pycache__/
+*.pyc

@@ -20,6 +20,7 @@ setup errors - a failed VOD is logged and retried next pass.
 """
 
 import argparse
+import fcntl
 import json
 import logging
 import os
@@ -32,6 +33,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 CONFIG_PATH = HERE / "config.json"
@@ -282,6 +284,39 @@ def free_gb(path):
     return shutil.disk_usage(path).free / GB
 
 
+def local_stamp(cfg, when):
+    """
+    "MM-DD-YY" in the streamer's timezone, NOT the VM's.
+
+    The box runs UTC. Evening streams start after 18:00 local, which is already
+    the next day in UTC, so stamping in UTC puts them a day ahead of the files
+    the Windows box named in local time and scrambles the site's date sort.
+    """
+    tz = ZoneInfo(cfg.get("timezone", "America/Mexico_City"))
+    return when.astimezone(tz).strftime("%m-%d-%y")
+
+
+def recording_in_progress(cfg):
+    """
+    True while vodrec holds the disk lock.
+
+    Only vodrec ever takes it; we just test and step aside. A live stream can't
+    be re-fetched, a VOD download can - so the recorder always wins.
+    """
+    path = Path(cfg.get("lockFile", "/opt/vodsync/.recording.lock"))
+    if not path.exists():
+        return False
+    try:
+        with open(path, "a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fh, fcntl.LOCK_UN)
+        return False
+    except OSError:
+        return True
+    except Exception:
+        return False
+
+
 def download_and_remux(vod, out_path, cfg, token=None, dry_run=False):
     """
     streamlink -> stdout -> ffmpeg -> faststart mp4.
@@ -293,7 +328,10 @@ def download_and_remux(vod, out_path, cfg, token=None, dry_run=False):
     tmp = out_path.with_suffix(".part.mp4")
     tmp.unlink(missing_ok=True)
 
-    sl = [cfg["streamlinkExe"], "--twitch-disable-ads"]
+    # No --twitch-disable-ads: streamlink 8.5 has already disabled it ("will be
+    # removed in the future"), and once removed it becomes a hard error that
+    # would break every download here.
+    sl = [cfg["streamlinkExe"]]
     if token:
         # Handed over in a 0600 config file rather than on the command line:
         # argv is world-readable via `ps`, and this token authenticates the
@@ -510,7 +548,12 @@ def sync_channel(key, ch, cfg, state, dry_run=False):
 
     uploaded = 0
     for v in batch:
-        stamp = v["published"].astimezone().strftime("%m-%d-%y")
+        if recording_in_progress(cfg):
+            # She went live mid-pass. A pass can run for hours, so re-check
+            # between VODs rather than squatting on the disk until it ends.
+            log.info("  live recording started - stopping this pass")
+            break
+        stamp = local_stamp(cfg, v["published"])
         name = safe_filename(f"[{stamp}] {ch['channel']} - {v['title']}") + ".mp4"
         target = work / name
         item_id = ch["defaultItemId"]
@@ -596,6 +639,13 @@ def main():
     cfg = load_config()
     state = load_state()
     changed = False
+
+    if recording_in_progress(cfg):
+        # A live capture owns the disk. Downloading a 10 GB VOD alongside a
+        # 20 GB recording would starve the one thing that can't be re-fetched.
+        # Reported in --dry-run too: "nothing would happen" is the honest answer.
+        log.info("live recording in progress - deferring this pass")
+        return
 
     for key, ch in cfg["channels"].items():
         if args.channel and key != args.channel:
