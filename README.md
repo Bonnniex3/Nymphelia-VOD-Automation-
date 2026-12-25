@@ -1,5 +1,11 @@
 # NympheliaVOD Automation
 
+> [!NOTE]
+> **Legacy Windows scripts:** The Windows PowerShell pipeline in this root
+> directory is retired. The active production VOD syncer (`vodsync.py`) and live
+> recorder (`vodrec.py`) run on Linux from [`linux/`](linux/README.md) (deployed
+> to `/opt/vodsync`).
+
 Local pipeline that records Twitch streams, uploads them to the Internet
 Archive (optionally behind a manual approval gate), and triggers a Vercel
 rebuild of the companion VOD site.
