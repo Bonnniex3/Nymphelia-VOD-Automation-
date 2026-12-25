@@ -1,31 +1,54 @@
 {
-  "_comment": "Linux (VPS) config for vodsync.py. Copy to config.json and fill in the deploy hooks. config.json holds secrets - keep it chmod 600 and never commit it.",
+  "_comment": "Linux (OVHcloud VPS) config for vodsync.py and vodrec.py. Copy to /opt/vodsync/config.json and fill in your channels and deploy hooks. config.json holds secrets - keep it chmod 600 and never commit it.",
 
   "streamlinkExe": "/opt/vodsync/venv/bin/streamlink",
   "ffmpegExe": "/usr/bin/ffmpeg",
   "iaExe": "/opt/vodsync/venv/bin/ia",
   "quality": "best",
 
-  "_comment_timezone": "Timezone for the [MM-DD-YY] filename stamp. The VM runs UTC, so without this an evening stream gets stamped the NEXT day and sorts wrong against files named on a local-time machine.",
+  "_comment_timezone": "Timezone for the [MM-DD-YY] filename stamp. The VPS runs UTC, so without this an evening stream gets stamped the NEXT day and sorts wrong against files named in local time.",
   "timezone": "America/Mexico_City",
 
   "_comment_lockFile": "Held by vodrec while recording or uploading; vodsync tests it and defers so a VOD download can't eat the disk during a live capture.",
   "lockFile": "/opt/vodsync/.recording.lock",
 
-  "channels": {
+  "_comment_stateDir": "Directory for status snapshots (vodsync.json, vodrec-<channel>.json) and the durable discovery ledger (discovery-ledger.jsonl).",
+  "stateDir": "/opt/vodsync/state",
 
+  "_comment_disk": "reserveGB: minimum free space to keep on the work volume (skip/stop if below). diskResumeGB: free space required before resuming downloads/uploads after pausing for low disk.",
+  "reserveGB": 6,
+  "diskResumeGB": 10,
+
+  "_comment_streamlink": "Default live poll interval and streamlink download tuning (parallel HLS segments and ringbuffer size).",
+  "pollSeconds": 30,
+  "streamSegmentThreads": 4,
+  "ringbufferSize": "32M",
+
+  "_comment_upload": "uploadEngine: 'curl' streams directly to IAS3 (fast, low memory) or 'ia' uses the internetarchive CLI. confirmTimeoutMin: minutes to wait for archive.org to list the uploaded file. noDerive: set true to ask archive.org to skip auto-derivation.",
+  "uploadEngine": "curl",
+  "confirmTimeoutMin": 1,
+  "noDerive": false,
+
+  "_comment_auth": "Optional Twitch auth for subscriber-only VODs/streams. Never commit real tokens. twitchAuthToken: OAuth token for Twitch GQL queries (channels with needsAuth: true). streamlinkAuthFile: chmod 600 file containing streamlink's --twitch-api-header config.",
+  "twitchAuthToken": "",
+  "streamlinkAuthFile": "/opt/vodsync/.streamlink-auth",
+
+  "channels": {
     "example_live_channel": {
       "_comment": "LIVE RECORDED ONLY - for a channel whose Twitch VODs have DMCA-muted audio, so the saved VOD is not an acceptable source. NEVER set syncFromTwitch here; vodrec refuses to start if both are set.",
       "channel": "your_twitch_login",
       "liveRecord": true,
-      "workDir": "/mnt/vodwork/example_live_channel",
+      "needsAuth": false,
+      "workDir": "/srv/vodwork/example_live_channel",
       "deleteAfterUpload": true,
 
-      "collections": { "gaming": "YOUR-IA-ITEM" },
+      "collections": {
+        "gaming": "YOUR-IA-ITEM"
+      },
       "defaultItemId": "YOUR-IA-ITEM",
 
-      "_comment_tuning": "pollSeconds: how often to ask Twitch if she's live. stallMinutes: no growth in the output file for this long means a hung streamlink - kill and restart. liveRestart: pull back the opening seconds lost between going live and being noticed.",
-      "pollSeconds": 60,
+      "_comment_tuning": "pollSeconds: per-channel override for how often to check if live. stallMinutes: no growth in the output file for this long means a hung streamlink - kill and restart. liveRestart: pull back the opening seconds lost between going live and being noticed.",
+      "pollSeconds": 30,
       "stallMinutes": 10,
       "liveRestart": true,
 
@@ -34,16 +57,26 @@
     "example_channel": {
       "channel": "your_twitch_login",
       "syncFromTwitch": true,
+      "needsAuth": false,
       "syncMaxPerPass": 2,
       "deleteAfterUpload": true,
-      "workDir": "/opt/vodsync/work/example_channel",
+      "workDir": "/srv/vodwork/example_channel",
 
-      "_comment_collections": "Every item listed here is scanned to work out what's already archived; defaultItemId is where new uploads go. On a 1 TiB rollover, add the new item and point defaultItemId at it.",
+      "_comment_collections": "Every item listed here is scanned to work out what's already archived; defaultItemId is where new uploads go (unless routing picks a collection). On a 1 TiB rollover, add the new item and point defaultItemId (or the routed collection) at it.",
       "collections": {
-        "current": "YOUR-IA-ITEM-2",
-        "full": "YOUR-IA-ITEM"
+        "asmr": "YOUR-IA-ASMR-ITEM",
+        "variety": "YOUR-IA-VARIETY-ITEM",
+        "full": "YOUR-IA-ARCHIVE-ITEM"
       },
-      "defaultItemId": "YOUR-IA-ITEM-2",
+      "defaultItemId": "YOUR-IA-VARIETY-ITEM",
+
+      "_comment_routing": "Optional category/title routing: matches Twitch game/category or title keywords to pick a key from collections above (falls back to varietyCollection / defaultItemId).",
+      "routing": {
+        "asmrCollection": "asmr",
+        "varietyCollection": "variety",
+        "asmrCategories": ["ASMR"],
+        "asmrTitleKeywords": ["asmr", "ear licking", "triggers"]
+      },
 
       "vercelDeployHook": "https://api.vercel.com/v1/integrations/deploy/<project>/<token>"
     }

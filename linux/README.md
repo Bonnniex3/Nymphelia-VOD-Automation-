@@ -1,7 +1,7 @@
 # Linux port (VPS)
 
-Runs the whole pipeline on a small Linux box, so nothing depends on the Windows
-PC being on. Two independent services:
+Runs the whole pipeline on Linux, so nothing depends on a Windows PC being on.
+Two independent services:
 
 | Service | Channels | What |
 | ------- | -------- | ---- |
@@ -13,8 +13,8 @@ tolerable and the VOD is the cheaper source. For `nyaphelia` it isn't — the
 muted segments are the point — so she is recorded live and her VOD is never
 touched. `vodrec` refuses to start if a channel sets both flags.
 
-Deployed on the Azure VM `Isabelle` (Ubuntu 24.04, 1 vCPU, 893 MiB RAM, ~23 GB
-free) alongside an unrelated Discord bot.
+Deployed on the OVHcloud VPS (Ubuntu 22.04, 4 vCPU, 7.6 GB RAM, user `ubuntu`,
+work directory under `/srv/vodwork`) alongside the Twitch queue bots.
 
 ## What's different from the Windows pipeline
 
@@ -22,49 +22,75 @@ The three Windows watchers (recorder / intake / upload) collapse into **one
 serial script**. Each VOD is taken start-to-finish before the next begins:
 
 ```
-twitch VOD list -> what's missing -> streamlink | ffmpeg -> ia upload
+twitch VOD list -> what's missing -> streamlink | ffmpeg -> curl IAS3 upload
       -> archive.org confirms -> delete local -> vercel deploy hook
 ```
 
-Three changes the small box needs:
+Key design choices for the VPS:
 
 - **Piped download.** `streamlink --stdout | ffmpeg` writes only the finished
   `.mp4`. Windows stores the `.ts` *and* the `.mp4`, roughly doubling peak disk.
+  Parallel HLS fetching (`streamSegmentThreads`) and `ringbufferSize` keep
+  downloads steady without inflating memory.
+- **Fast `curl` IAS3 upload.** By default (`uploadEngine: "curl"`), files stream
+  straight to archive.org's S3 endpoint (`s3.us.archive.org`) via `curl` for
+  higher throughput and lower memory use than the Python `ia` CLI (still
+  selectable via `uploadEngine: "ia"`). Supports `noDerive` and archive.org
+  listing verification (`confirmTimeoutMin`).
+- **Category routing.** Channels can optionally configure a `routing` block
+  (`asmrCollection`, `varietyCollection`, `asmrCategories`, `asmrTitleKeywords`)
+  to route uploads into the right archive.org item based on Twitch category and
+  stream title, falling back to `defaultItemId`.
 - **Disk floor.** Each VOD's size is estimated from its Twitch duration; a pass
-  stops early rather than eating into `reserveGB` (default 4 GB).
-- **Hard timeout.** `TimeoutStartSec=6h` means a hung run is killed and retried
-  on the next timer tick. A hung streamlink on Windows silently recorded nothing
-  for hours, which is what motivated the port.
+  stops early rather than eating into `reserveGB` and waits until free space
+  recovers above `diskResumeGB`.
+- **Hard timeout.** `TimeoutStartSec=24h` in `vodsync.service` is sized for a
+  full channel backfill (a normal pass is minutes) while still guaranteeing a
+  hung pass is killed and retried on the next timer tick. A hung streamlink on
+  Windows silently recorded nothing for hours, which is what motivated the port.
 
-Resource limits in `vodsync.service` (`MemoryMax`, `Nice`, `CPUWeight`,
-`IOSchedulingClass=idle`) keep it out of the way of anything else on the box.
+Resource limits in `vodsync.service` (`MemoryMax=600M`, `Nice=10`,
+`CPUWeight=20`, `IOSchedulingClass=best-effort`, `IOSchedulingPriority=7`) keep
+sync passes out of the way of the Twitch bots and `vodrec` without the disk
+starvation caused by `IOSchedulingClass=idle`.
 
-## Layout on the VM
+## Layout on the VPS
 
 | Path | What |
 | ---- | ---- |
 | `/opt/vodsync/vodsync.py` | the sync pipeline |
 | `/opt/vodsync/vodrec.py` | the live recorder (imports `vodsync` for the shared bits) |
 | `/opt/vodsync/config.json` | channels + deploy hooks (**secret**, `chmod 600`) |
+| `/opt/vodsync/.streamlink-auth` | optional Twitch auth header for `needsAuth` channels (**secret**, `chmod 600`) |
 | `/opt/vodsync/synced-vods.json` | twitch id -> `archived` / `gaveup` / attempt count |
+| `/opt/vodsync/state/vodsync.json` | live/last-pass status snapshot written by `vodsync` |
+| `/opt/vodsync/state/vodrec-<channel>.json` | per-channel live recorder status snapshot written by `vodrec` |
+| `/opt/vodsync/state/discovery-ledger.jsonl` | append-only durable ledger of archived/discovered VODs |
 | `/opt/vodsync/.recording.lock` | held by `vodrec`; `vodsync` defers while it is |
-| `/mnt/vodwork/<channel>/` | scratch space, empty between VODs |
+| `/srv/vodwork/<channel>/` | scratch space, empty between VODs |
 | `/opt/vodsync/venv/` | streamlink + `ia` (isolated from system python) |
 | `~/.config/internetarchive/ia.ini` | archive.org S3 credentials |
 
+**Status files & durable discovery ledger.** Both services write JSON status
+snapshots into `stateDir` (`/opt/vodsync/state`): `vodsync.json` for sync pass
+progress/results and `vodrec-<channel>.json` for each live recorder's current
+state and upload queue. Archived VOD metadata is also appended to
+`discovery-ledger.jsonl` so downstream tooling (such as chat-replay sidecars)
+has a durable record that does not depend solely on `journald` retention.
+
 ## Live recording (`vodrec`)
 
-Polls Twitch every 60 s; when the channel goes live it pipes
-`streamlink | ffmpeg` straight to a **fragmented** MP4 and uploads when the
-stream ends. Three things are deliberate:
+Polls Twitch every `pollSeconds` (default 30 s); when the channel goes live it
+pipes `streamlink | ffmpeg` straight to a **fragmented** MP4 and uploads when
+the stream ends. Three things are deliberate:
 
 - **Fragmented MP4** (`+frag_keyframe+empty_moov+default_base_moof`), not
   `+faststart`. A plain MP4 has no `moov` atom until ffmpeg exits cleanly, so a
-  crash loses the whole file. Measured on this box against the same stream: the
-  plain capture (493 MB) died with `moov atom not found`; the fragmented one
-  decoded cleanly end to end. It also avoids the full-file rewrite `+faststart`
-  does at the end — 20+ minutes of I/O on a 20 GB capture, and disk this box
-  does not have.
+  crash loses the whole file. Measured against the same stream: the plain
+  capture (493 MB) died with `moov atom not found`; the fragmented one decoded
+  cleanly end to end. It also avoids the full-file rewrite `+faststart` does at
+  the end — 20+ minutes of I/O on a 20 GB capture — and keeps ffmpeg's RAM usage
+  flat (`MemoryHigh=380M`, `MemoryMax=450M`).
 - **Stall watchdog.** No growth in the output file for `stallMinutes` means a
   hung streamlink — kill, and start the next part. This is the exact failure
   that silently recorded nothing for 3 hours on Windows.
@@ -77,10 +103,24 @@ Uploads run on a background thread: a 20 GB upload takes ~30 min, and doing it
 inline would leave the daemon blind to Twitch for exactly the window in which
 she reconnects and part `(2)` should start.
 
-**Timezone matters.** The box runs UTC, but the `[MM-DD-YY]` stamp uses the
-`timezone` config key. Her evening streams start after 18:00 local, which is
+**Timezone matters.** The VPS runs UTC, but the `[MM-DD-YY]` stamp uses the
+`timezone` config key. Evening streams start after 18:00 local, which is
 already the next day in UTC — stamping in UTC would put every one of them a day
-ahead of the files the Windows box named, and scramble the site's date sort.
+ahead of files named in local time, and scramble the site's date sort.
+
+## Network tuning (TCP BBR)
+
+Enabling TCP BBR congestion control on the VPS improves sustained upload speed
+to archive.org (`curl` IAS3 uploads) over long-haul links:
+
+```bash
+cat <<'EOF' | sudo tee /etc/sysctl.d/99-bbr.conf
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+EOF
+sudo sysctl --system
+sysctl net.ipv4.tcp_congestion_control   # expect: bbr
+```
 
 ## Operating it
 
@@ -93,6 +133,8 @@ sudo systemctl stop vodsync.service    # abort the running pass
 sudo systemctl disable --now vodsync.timer   # pause the sync
 sudo systemctl stop vodrec.service     # stop recording - finishes the current
                                        # capture cleanly, then uploads it
+cat /opt/vodsync/state/vodsync.json            # latest sync status
+cat /opt/vodsync/state/vodrec-nyaphelia.json   # live recorder status
 ```
 
 `vodrec` handles SIGTERM by closing the capture properly rather than dropping
@@ -108,8 +150,9 @@ cd /opt/vodsync && ./venv/bin/python vodsync.py --once --dry-run
 ## Install
 
 ```bash
-sudo apt-get install -y ffmpeg python3-venv
-sudo mkdir -p /opt/vodsync && sudo chown "$USER" /opt/vodsync
+sudo apt-get install -y ffmpeg python3-venv curl
+sudo mkdir -p /opt/vodsync/state /srv/vodwork
+sudo chown -R "$USER":"$USER" /opt/vodsync /srv/vodwork
 python3 -m venv /opt/vodsync/venv
 /opt/vodsync/venv/bin/pip install -U streamlink internetarchive
 cp vodsync.py vodrec.py /opt/vodsync/
@@ -132,16 +175,9 @@ cd /opt/vodsync && ./venv/bin/python vodrec.py --channel nyaphelia --dry-run
 Copy `~/.config/internetarchive/ia.ini` from a machine where `ia configure` has
 already run (avoids typing the archive.org password again).
 
-With under ~1 GB of RAM, add swap first — there is often none by default:
-
-```bash
-sudo fallocate -l 2G /swapfile && sudo chmod 600 /swapfile
-sudo mkswap /swapfile && sudo swapon /swapfile
-echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab
-```
-
 ## When an archive.org item fills up
 
 Items cap at 1 TiB. Make the next one (`...-2`, `-3`), then add it to
-`collections` **and** point `defaultItemId` at it — keeping the old ids listed so
-the dedupe still scans them — and add it to the site repo's `ITEM_IDS`.
+`collections` **and** point `defaultItemId` (and any matching `routing`
+collection target) at it — keeping the old ids listed so the dedupe still scans
+them — and add it to the site repo's `ITEM_IDS`.

@@ -2,11 +2,13 @@
 Description=VOD sync (twitch -> archive.org)
 After=network-online.target
 Wants=network-online.target
+RequiresMountsFor=/srv/vodwork
 
 [Service]
 Type=oneshot
-User=azureuser
+User=ubuntu
 WorkingDirectory=/opt/vodsync
+Environment=PYTHONUNBUFFERED=1
 ExecStart=/opt/vodsync/venv/bin/python /opt/vodsync/vodsync.py --once
 
 # A pass is one VOD at a time. The point is that a HUNG pass gets killed
@@ -17,11 +19,13 @@ TimeoutStartSec=24h
 KillMode=mixed
 KillSignal=SIGTERM
 
-# 1 vCPU shared with the discord bot: stay out of its way.
+# OVHcloud VPS (4 vCPU / 7.6 GB RAM) shared with Twitch bots and vodrec:
+# stay out of their way without starving disk writes/uploads like idle class.
 Nice=10
-IOSchedulingClass=idle
 CPUWeight=20
-MemoryMax=600M
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7
+MemoryMax=2G
 
 [Install]
 WantedBy=multi-user.target
