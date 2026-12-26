@@ -23,6 +23,7 @@ Each pass leaves vodsync.json in stateDir for the status page.
 """
 
 import argparse
+import codecs
 import collections
 import configparser
 import email.utils
@@ -927,20 +928,42 @@ def recording_in_progress(cfg):
         return False
 
 
+def iter_bounded_lines(stream, max_chars, strip_all=False, read_bytes=4096):
+    """
+    Yield lines from a binary pipe, UTF-8 decoded with replacement and clipped to
+    the first `max_chars` characters. Trailing CR/LF is dropped; with `strip_all`
+    the line is stripped on both sides and blank lines are skipped. Memory stays
+    within `read_bytes` + `max_chars` however long a line is; the rest of an
+    over-long line is discarded through its newline.
+    """
+    decoder = codecs.getincrementaldecoder("utf-8")("replace")
+    strip = None if strip_all else "\r\n"
+    head, extra, pending = "", False, False   # kept prefix; non-strippable text past cap; line in progress
+    while True:
+        piece = stream.readline(read_bytes)
+        text = decoder.decode(piece, not piece)
+        pending = pending or bool(piece)
+        end = not piece or text.endswith("\n")
+        if strip_all and not head:
+            text = text.lstrip()
+        room = max_chars - len(head)
+        head += text[:room]
+        extra = extra or bool(text[room:].strip(strip))
+        if not end:
+            continue
+        if pending:
+            line = head if extra else head.rstrip(strip)
+            if line or not strip_all:
+                yield line
+        if not piece:
+            return
+        head, extra, pending = "", False, False
+
+
 def _drain_stream(stream, buf):
     """Read lines from a subprocess pipe into a bounded deque (line-capped, UTF-8 replace)."""
     try:
-        while True:
-            line = stream.readline()
-            if not line:
-                break
-            if isinstance(line, bytes):
-                text = line.decode("utf-8", errors="replace")
-            else:
-                text = str(line)
-            text = text.rstrip("\r\n")
-            if len(text) > _STDERR_LINE_LIMIT:
-                text = text[:_STDERR_LINE_LIMIT]
+        for text in iter_bounded_lines(stream, _STDERR_LINE_LIMIT):
             buf.append(text)
     except Exception:
         pass
