@@ -127,14 +127,9 @@ def _start_stderr_drain(pipe, buf, max_line_len=STDERR_MAX_LINE_LEN):
 
     def _reader():
         try:
-            for raw in pipe:
-                if isinstance(raw, bytes):
-                    line = raw.decode("utf-8", errors="replace")
-                else:
-                    line = str(raw)
-                line = line.strip()
-                if line:
-                    buf.append(line[:max_line_len])
+            # Bounded reads: an unbroken multi-MiB line is clipped as it streams in.
+            for line in vodsync.iter_bounded_lines(pipe, max_line_len, strip_all=True):
+                buf.append(line)
         except (OSError, ValueError):
             pass
         finally:
